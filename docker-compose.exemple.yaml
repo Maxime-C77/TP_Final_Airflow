@@ -1,0 +1,242 @@
+version: '3.8'
+
+# ── Bloc commun Airflow (réutilisé par webserver, scheduler, init) ──────────
+x-airflow-common: &airflow-common
+  image: apache/airflow:2.9.0
+  environment: &airflow-common-env
+    # Exécuteur local (pas de Redis/Celery nécessaire pour ce projet)
+    AIRFLOW__CORE__EXECUTOR:                    LocalExecutor
+    # Connexion à la base de métadonnées Airflow
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:        postgresql+psycopg2://airflow:airflow@postgres/airflow
+    # Clé de chiffrement Fernet (générée pour ce projet)
+    AIRFLOW__CORE__FERNET_KEY:                  'FERNET_KEY'                                    # A MODIFIER — générer avec : python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    # DAGs actifs dès leur apparition
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'false'
+    # Désactivation des DAGs exemples (inutiles pour ce projet)
+    AIRFLOW__CORE__LOAD_EXAMPLES:               'false'
+    # Exposition de la config via l'UI (pratique en dev)
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG:          'true'
+    # Auth : basic_auth + session (pour les appels API REST)
+    AIRFLOW__API__AUTH_BACKENDS:                'airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session'
+    # Délai d'analyse des DAGs
+    AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL:  '30'
+    # Timezone
+    AIRFLOW__CORE__DEFAULT_TIMEZONE:            'Europe/Paris'
+    # Pip packages additionnels
+    _PIP_ADDITIONAL_REQUIREMENTS:              'requests boto3'
+    # Accès MinIO (S3-compatible) depuis les conteneurs Airflow
+    MINIO_ENDPOINT:   "http://minio:9000"
+    MINIO_ACCESS_KEY: "MINIO_ACCESS_KEY"                                          # A MODIFIER
+    MINIO_SECRET_KEY: "MINIO_SECRET_KEY"                                          # A MODIFIER
+    MINIO_BUCKET:     "forex-data"
+  volumes:
+    - ./dags:/opt/airflow/dags          # Dossier des DAGs
+    - ./logs:/opt/airflow/logs          # Logs d'exécution
+    - ./plugins:/opt/airflow/plugins    # Plugins personnalisés
+    - ./config:/opt/airflow/config      # Configuration Airflow
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on: &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+    minio:
+      condition: service_healthy
+
+# ── Services ────────────────────────────────────────────────────────────────
+services:
+
+  # ── PostgreSQL 15 ──────────────────────────────────────────────────────
+  postgres:
+    image: postgres:15
+    container_name: forex_postgres
+    environment:
+      POSTGRES_USER:     USERNAME_POSTGRE                                          # A MODIFIER
+      POSTGRES_PASSWORD: PASSWORD_POSTGRE                                          # A MODIFIER
+      POSTGRES_DB:       DATABASE_POSTGRE                                          # A MODIFIER
+    volumes:
+      # Persistance des données
+      - postgres-db-volume:/var/lib/postgresql/data
+      # Initialisation du schéma forex au premier démarrage
+      - ./init_db.sql:/docker-entrypoint-initdb.d/01_init_forex.sql:ro
+      # Création de la base metabase (pour Metabase BI)
+      - ./init_metabase_db.sh:/docker-entrypoint-initdb.d/02_init_metabase.sh:ro
+    healthcheck:
+      test:         ["CMD", "pg_isready", "-U", "airflow"]
+      interval:     5s
+      retries:      10
+      start_period: 10s
+    restart: always
+    ports:
+      # Expose PostgreSQL sur le port 5432 (accès via pgAdmin/DBeaver)
+      - "5432:5432"
+
+  # ── Metabase — Dashboards & visualisations ─────────────────────────────
+  metabase:
+    image: metabase/metabase:latest
+    container_name: forex_metabase
+    ports:
+      - "3000:3000"   # Interface web → http://localhost:3000
+    environment:
+      # Base de métadonnées Metabase (stockée dans PostgreSQL, pas H2)
+      MB_DB_TYPE:     TYPE_METABASE                                           # A MODIFIER
+      MB_DB_DBNAME:   DATABASE_NAME_METABASE                                  # A MODIFIER
+      MB_DB_PORT:     5432
+      MB_DB_USER:     USERNAME_METABASE                                       # A MODIFIER
+      MB_DB_PASS:     PASSWORD_METABASE                                       # A MODIFIER
+      MB_DB_HOST:     HOSTNAME_METABASE                                       # A MODIFIER
+      # Timezone
+      JAVA_TIMEZONE:  Europe/Paris
+    volumes:
+      - metabase-data:/metabase-data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:         ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval:     30s
+      timeout:      10s
+      retries:      10
+      start_period: 60s
+    restart: always
+
+  # ── MinIO — Object Storage S3-compatible ───────────────────────────────
+  minio:
+    image: minio/minio:latest
+    container_name: forex_minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER:     USERNAME_MINIO                                               # A MODIFIER
+      MINIO_ROOT_PASSWORD: PASSWORD_MINIO                                               # A MODIFIER
+    volumes:
+      - minio-data:/data              # Persistance des objets
+    ports:
+      - "9000:9000"   # API S3 (boto3 / SDK)
+      - "9001:9001"   # Console web → http://localhost:9001
+    healthcheck:
+      test:         ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval:     10s
+      timeout:      5s
+      retries:      5
+      start_period: 10s
+    restart: always
+
+  # ── MinIO Init — crée le bucket forex-data au démarrage ────────────────
+  minio-init:
+    image: minio/mc:latest
+    container_name: forex_minio_init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 USERNAME_MINIO PASSWORD_MINIO;
+        mc mb --ignore-existing local/forex-data;
+        mc anonymous set download local/forex-data;
+        echo '✅ Bucket forex-data créé';
+      "
+    restart: "no"
+
+  # ── Airflow Webserver ───────────────────────────────────────────────────
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: forex_airflow_webserver
+    command: webserver
+    ports:
+      - "8080:8080"     # Interface web Airflow → http://localhost:8080
+    healthcheck:
+      test:         ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval:     30s
+      timeout:      10s
+      retries:      5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # ── Airflow Scheduler ───────────────────────────────────────────────────
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: forex_airflow_scheduler
+    command: scheduler
+    healthcheck:
+      test:         ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval:     30s
+      timeout:      10s
+      retries:      5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # ── Airflow Init ────────────────────────────────────────────────────────
+  # Service one-shot : initialise la BDD, crée l'admin et configure les
+  # Variables et Connections Airflow nécessaires au pipeline
+  airflow-init:
+    <<: *airflow-common
+    container_name: forex_airflow_init
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        echo "🚀 Initialisation de la base de métadonnées Airflow..."
+        # Attente active que la DB Airflow soit réellement prête
+        airflow db check-migrations 2>/dev/null || true
+        until airflow db upgrade; do
+          echo "⏳ DB pas encore prête, nouvelle tentative dans 5s..."
+          sleep 5
+        done
+
+        echo "👤 Création de l'utilisateur admin..."
+        airflow users create \
+          --username USERNAME \                                                                   # A MODIFIER
+          --firstname FIRSTNAME \                                                                 # A MODIFIER
+          --lastname  LASTNAME \                                                                  # A MODIFIER
+          --role      Admin \
+          --email     email@test.com \                                                            # A MODIFIER
+          --password  admin 2>/dev/null || echo "Utilisateur déjà existant"
+
+        echo "🔑 Configuration des Variables Airflow..."
+        airflow variables set FOREX_BASE_CURRENCY   "EUR"
+        airflow variables set FOREX_CURRENCIES      "USD,GBP,JPY,CHF,CAD,AUD"
+        airflow variables set FOREX_ALERT_THRESHOLD "0.005"
+        airflow variables set FOREX_FRESHNESS_HOURS "25"
+        airflow variables set MINIO_ENDPOINT        "http://minio:9000"
+        airflow variables set MINIO_ACCESS_KEY      "USERNAME_MINIO"
+        airflow variables set MINIO_SECRET_KEY      "PASSWORD_MINIO"
+        airflow variables set MINIO_BUCKET          "forex-data"
+
+        echo "🔌 Configuration de la Connection PostgreSQL (forex)..."
+        # Suppression propre si déjà existante (idempotent)
+        airflow connections delete postgres_forex 2>/dev/null || true
+        airflow connections add postgres_forex \
+          --conn-type     postgres \
+          --conn-host     postgres \
+          --conn-login    USERNAME_POSTGRE \
+          --conn-password PASSWORD_POSTGRE \
+          --conn-schema   DATABASE_POSTGRE \
+          --conn-port     5432
+
+        # Vérification que la connexion a bien été créée
+        airflow connections get postgres_forex && echo "✅ Connection postgres_forex OK" \
+          || echo "❌ ERREUR : connexion non créée !"
+
+        echo "✅ Initialisation terminée !"
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_UPGRADE:         'true'
+      _AIRFLOW_WWW_USER_CREATE:    'true'
+      _AIRFLOW_WWW_USER_USERNAME:  '${_AIRFLOW_WWW_USER_USERNAME:-USERNAME}'                        # A MODIFIER
+      _AIRFLOW_WWW_USER_PASSWORD:  '${_AIRFLOW_WWW_USER_PASSWORD:-PASSWORD}'                        # A MODIFIER
+    restart: "no"
+
+# ── Volumes persistants ──────────────────────────────────────────────────────
+volumes:
+  postgres-db-volume:
+    name: forex_postgres_data
+  minio-data:
+    name: forex_minio_data
+  metabase-data:
+    name: forex_metabase_data

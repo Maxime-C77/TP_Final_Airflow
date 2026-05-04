@@ -1,0 +1,11 @@
+# Fichiers sensibles — ne jamais commiter
+.env
+docker-compose.yaml
+
+# Logs et cache Python
+/logs
+**/__pycache__/
+**/*.pyc
+
+# Fichiers de présentation générés (optionnel)
+*.pptx
