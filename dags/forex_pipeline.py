@@ -16,7 +16,7 @@ from airflow.providers.postgres.hooks.postgres import PostgresHook
 CONN_ID                  = "postgres_forex"      # Connection ID Airflow → PostgreSQL
 DEFAULT_BASE_CURRENCY    = "EUR"
 DEFAULT_CURRENCIES       = "USD,GBP,JPY,CHF,CAD,AUD"
-DEFAULT_ALERT_THRESHOLD  = "0.005"               # 0.5 % de variation déclencheur d'alerte
+DEFAULT_ALERT_THRESHOLD  = "0.025"               # 0.5 % de variation déclencheur d'alerte
 DEFAULT_FRESHNESS_HOURS  = "25"                  # Données valides si < 25h (couvre week-ends)
 
 log = logging.getLogger(__name__)
@@ -93,7 +93,7 @@ def get_postgres_hook() -> PostgresHook:
     |-------------------------|------------------------------------------|------------|
     | `FOREX_BASE_CURRENCY`   | Devise de référence                      | `EUR`      |
     | `FOREX_CURRENCIES`      | Devises cibles (virgule)                 | `USD,GBP,JPY,CHF,CAD,AUD` |
-    | `FOREX_ALERT_THRESHOLD` | Seuil d'alerte (décimal, ex: 0.005=0.5%) | `0.005`    |
+    | `FOREX_ALERT_THRESHOLD` | Seuil d'alerte (décimal, ex: 0.005=0.5%) | `0.025`    |
     | `FOREX_FRESHNESS_HOURS` | Fenêtre de fraîcheur en heures           | `25`       |
 
     ## Robustesse
