@@ -14,7 +14,7 @@ TP_Final/
 │   └── forex_pipeline.py           # DAG principal (TaskFlow API, 6 tâches)
 ├── plugins/
 │   └── __init__.py
-├── logs/                            # Logs Airflow (auto-générés, ignorés par git)
+├── logs/                            # Logs Airflow (auto-générés, ignorés par git donc à créer avant de lancer le projet)
 ├── config/                          # Configuration Airflow (extensible)
 ├── docker-compose.yaml              # Stack complète (fichier de travail local)
 ├── docker-compose.exemple.yaml      # Template git-safe (credentials anonymisés)
